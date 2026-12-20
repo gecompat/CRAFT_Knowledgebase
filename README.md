@@ -1,21 +1,30 @@
 # CRAFT Knowledgebase
 
-How do you share a useful lesson without sharing a confidential case? CRAFT Knowledgebase is a planned optional module for people who manage personal notes or maintain a team's reference material.
+How do you share a useful lesson without sharing a confidential case? CRAFT Knowledgebase is a local Python pilot for developers evaluating private suggestions, human review and access to a shared lesson.
 
-**Current status — design only.** This repository contains documentation. There is no service to install, no import command and no live knowledge store.
+## Try it locally
 
-## Walk through a proposed use case
+Use Python 3.10 or later in a disposable virtual environment. From this checkout run the following commands with fictional data only.
 
-Imagine that two workshops use similar equipment. A maintenance note says that a valve closes automatically in freezing weather. The second workshop uses a different valve.
+```sh
+python -m pip install .
+python -B -m craft_knowledge.demo
+```
 
-1. Keep the note and its source available only to the first workshop.
-2. Propose a general lesson for review, such as “Check the valve model before applying frost instructions.”
-3. Share only the approved lesson. If the source changes, review the lesson again and withdraw it if necessary.
+The [workshop example](src/craft_knowledge/demo.py) simulates two reviewers in memory. A reader in another workshop can run a lookup without access to the first workshop's repair note. An editor then withdraws the release. You should see both lines.
 
-This example describes the intended behavior. To try the underlying document search today, use the [CRAFT workshop example](https://github.com/gecompat/CRAFT#start-with-one-question). It demonstrates how to verify the two statements against their pages.
+```text
+Check the valve model before applying frost instructions.
+Visible lessons after withdrawal: 0
+```
 
-## Help shape the module
+## Explore the pilot
 
-A useful first contribution is a fictional example that names who may see the source, who may see the lesson and what must happen after a correction. Keep real notes and customer documents out of public discussions.
+- [Review a private suggestion](docs/LEARNING.md) and see what happens after a correction or a learning stop.
+- [Share a lesson](docs/ACCESS.md) with an explicit audience and a separate human decision.
+- [Save and recover an isolated collection](docs/RECOVERY.md) with an independent record of its latest state.
+- [CRAFT](https://github.com/gecompat/CRAFT) hosts the optional portal and MCP tools. The trusted application supplies the identity, live permissions and source revision.
+
+The pilot accepts structured observations and uses exact terms for grouping. It does not train a model, contact outside providers or establish that a statement is anonymous. A human must check every release for identifying details. Use only synthetic records.
 
 [Contribute](CONTRIBUTING.md) · [Report a security concern](SECURITY.md) · [Apache 2.0 license](LICENSE)

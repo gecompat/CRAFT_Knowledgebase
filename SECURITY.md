@@ -1,6 +1,6 @@
 # Reporting a security concern
 
-The repository contains design documents only. Report sensitive material in an example or a potential disclosure in a proposed workflow privately.
+Report sensitive material in an example or a potential disclosure in storage, recovery, learning or sharing privately. Use only the synthetic pilot until the deployment and its access controls have been independently assessed.
 
 ## Reach a maintainer
 

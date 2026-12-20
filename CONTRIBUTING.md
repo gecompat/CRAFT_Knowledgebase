@@ -1,8 +1,8 @@
 # Contributing to CRAFT Knowledgebase
 
-This is a documentation project at present. Start with the [workshop example](README.md#walk-through-a-proposed-use-case). A useful proposal distinguishes the fictional source, the person who may read it and the audience for the derived lesson.
+Start with the [workshop example](README.md#try-it-locally). A useful proposal distinguishes the fictional source, the person who may read it and the audience for the derived lesson.
 
-Describe what should happen when the source changes or access is withdrawn. Check that the example makes sense without access to any real notes. There is no software build or test suite here yet.
+Describe what should happen when the source changes or access is withdrawn. After installation, run `python -m pip check` and `python -B -m unittest discover -s tests` from the checkout. Include both allowed and denied cases with synthetic records. Remove the disposable environment after testing.
 
 ## Propose a change
 

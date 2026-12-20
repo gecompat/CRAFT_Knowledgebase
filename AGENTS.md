@@ -1,6 +1,6 @@
 # Working on CRAFT Knowledgebase
 
-This repository defines an optional knowledge module. It currently contains documentation only. The following technical rules guide future implementation.
+This repository contains an optional Python knowledge module. Run the synthetic tests in [CONTRIBUTING.md](CONTRIBUTING.md) before submitting code.
 
 ## Documentation
 
