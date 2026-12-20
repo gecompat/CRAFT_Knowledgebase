@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from unittest.mock import patch
 
 from craft_knowledge.core import Knowledge
 from craft_knowledge.store import Store
@@ -13,6 +14,100 @@ AUTHOR = ("author", *ORIGIN)
 READER = ("reader", *TARGET)
 CASE = "The frost valve on the rare lime chassis failed."
 LESSON = "Check the valve model before applying frost instructions."
+
+
+class OutputValidity(unittest.TestCase):
+    def setUp(self):
+        self.now = 10
+        self.store = Store()
+        self.kb = Knowledge(self.store, clock=lambda: self.now)
+        self.kb.grant(*AUTHOR, "read", "write", "share", "derive")
+        self.kb.grant("reviewer", *ORIGIN, "read", "share")
+        self.kb.grant("reviewer", *TARGET, "approve", "read", "write")
+        self.kb.grant(*READER, "read", "list", "inspect", "run")
+
+    def prepare(self, source_end=None, release_end=None):
+        case = self.kb.add(*AUTHOR, CASE, source="case-file", revision="v1",
+                           private=False, expires=source_end)
+        key = self.kb.propose("author", case, *TARGET, LESSON)
+        self.kb.approve("reviewer", key, reviewed=True, expires=release_end)
+        lookup = self.kb.add_skill("reviewer", key, "Check")
+        return {"open": (key,), "search": ("valve",), "skills": (),
+                "skill": (lookup,), "run_skill": (lookup,)}
+
+    def test_selected_deadlines_are_private_and_local_to_each_read(self):
+        calls = self.prepare(20, 25.5)
+        deadlines = []
+        client = Knowledge(self.store, clock=lambda: self.now, on_expiry=deadlines.append)
+        for name, args in calls.items():
+            with self.subTest(operation=name):
+                deadlines.clear()
+                visible = getattr(client, name)(*READER, *args)
+                self.assertEqual(deadlines, [20, 25.5])
+                self.assertEqual(visible, getattr(self.kb, name)(*READER, *args))
+                self.assertNotIn("expires", json.dumps(visible))
+
+    def test_source_expires_during_final_generation_check(self):
+        self.check_expiry(self.prepare(source_end=20))
+
+    def test_release_expires_during_final_generation_check(self):
+        self.check_expiry(self.prepare(release_end=20))
+
+    def check_expiry(self, calls):
+        generation = self.store.generation
+        for name, args in calls.items():
+            with self.subTest(operation=name):
+                self.now = 10
+                checkpoints = iter([10, 20])
+
+                def check_generation():
+                    self.now = next(checkpoints)
+                    return generation()
+
+                with patch.object(self.store, "generation", check_generation):
+                    with self.assertRaises(PermissionError):
+                        getattr(self.kb, name)(*READER, *args)
+                self.assertEqual(self.now, 20)
+                if name in ("skills", "search"):
+                    self.assertEqual(getattr(self.kb, name)(*READER, *args), [])
+                else:
+                    with self.assertRaises(PermissionError):
+                        getattr(self.kb, name)(*READER, *args)
+
+    def test_deadline_and_rights_changes_inside_callback_discard_output(self):
+        key, = self.prepare(30, 20)["open"]
+
+        def advance(deadline):
+            self.now = 20
+
+        def revoke(deadline):
+            self.kb.grant(*READER)
+
+        for callback in (advance, revoke):
+            self.now = 10
+            client = Knowledge(self.store, clock=lambda: self.now, on_expiry=callback)
+            with self.assertRaises(PermissionError):
+                client.open(*READER, key)
+
+    def test_no_callback_for_permanent_hidden_or_unmatched_records(self):
+        calls = self.prepare()
+        deadlines = []
+        client = Knowledge(self.store, clock=lambda: self.now, on_expiry=deadlines.append)
+        for name, args in calls.items():
+            self.assertTrue(getattr(client, name)(*READER, *args))
+        writer = ("reviewer", *TARGET)
+        self.kb.grant(*writer, "read", "write", "share")
+        hidden = self.kb.add(*writer, "Private valve", source="case", revision="v1", expires=20)
+        self.kb.add_skill("reviewer", hidden, "Private lookup")
+        other = self.kb.add(*writer, "Pump", source="parts", revision="v1",
+                            private=False, expires=21)
+        self.assertEqual(len(client.search(*READER, "valve")), 1)
+        self.assertEqual(len(client.skills(*READER)), 1)
+        with self.assertRaises(PermissionError):
+            client.open(*READER, hidden)
+        self.assertEqual(deadlines, [])
+        self.assertEqual(client.open(*READER, other)["text"], "Pump")
+        self.assertEqual(deadlines, [21])
 
 
 class Access(unittest.TestCase):

@@ -97,14 +97,22 @@ Changes across independent authorities are not a single transaction.
   from the active store and clears linked learning data. Protect and
   expire backups separately. No operation recalls copies already delivered.
 
-## Skills
+## Expiration
 
 The optional `expires` argument to `add` or `approve` is a UTC Unix timestamp
 in seconds. The earlier deadline of the original and the release limits access.
-Expired items stop appearing at lookup. The trusted operator should call
-`Knowledge.purge()` to remove them and linked data from the current store.
+Expired items are excluded at lookup. If any selected item expires during a
+read, the complete result is withheld. Call `Knowledge.purge()` to remove
+expired items and linked data from the current store.
 
-### Lookup permissions
+An application that performs additional checks before delivery can create a
+request-local `Knowledge` instance with `on_expiry=deadlines.append`, using
+an empty list for each request. Statement and skill reads report each selected
+source and release deadline to this trusted callback. Permanent and unmatched
+items contribute no deadlines. Check the earliest reported deadline again
+before delivery. Keep these values private and discard them with the request.
+
+## Skills
 
 `add_skill` requires write and read permissions and creates an immutable,
 version-specific reference to an accessible claim. The trusted application

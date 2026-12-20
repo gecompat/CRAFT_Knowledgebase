@@ -97,11 +97,12 @@ def _erase(db, key):
 class Knowledge:
     """Trusted application calls supply the authenticated actor and explicit context."""
 
-    def __init__(self, store, guard=None, current=None, *, clock=time.time):
+    def __init__(self, store, guard=None, current=None, *, clock=time.time, on_expiry=None):
         self.store = store
         self.guard = guard
         self.current = current
         self.clock = clock
+        self.on_expiry = on_expiry
 
     def _valid(self, deadline):
         return deadline is None or (type(deadline) in (float, int)
@@ -114,8 +115,29 @@ class Knowledge:
         # A guard may consult another store. Discard output if local policy or
         # content changed, even if a revoked permission was subsequently restored.
         generation = self.store.generation()
-        result = operation(self.store.read().get("core", {}))
+        db = self.store.read().get("core", {})
+        deadlines = []
+
+        def include(row):
+            # Only selected results count. A source referenced directly counts once.
+            if "parent" in row:
+                origin = _record(db, row["parent"])
+                if origin.get("expires") is not None:
+                    deadlines.append(origin["expires"])
+            if row.get("expires") is not None:
+                deadlines.append(row["expires"])
+
+        result = operation(db, include)
         _require(generation == self.store.generation())
+        if deadlines:
+            earliest = min(deadlines)
+            if self.on_expiry is not None:
+                _require(self._valid(earliest))
+                for deadline in deadlines:
+                    self.on_expiry(deadline)
+                _require(generation == self.store.generation())
+            # Time can cross the boundary even when the store has not changed.
+            _require(self._valid(earliest))
         return result
 
     def grant(self, actor, domain, customer, *actions):
@@ -231,7 +253,7 @@ class Knowledge:
         return row, origin
 
     def review(self, actor, key):
-        def show(db):
+        def show(db, _):
             row, origin = self._reviewable(db, actor, key)
             return dict(text=row["text"], original=origin["text"], target=list(row["scope"]),
                         revision=row["revision"])
@@ -257,7 +279,7 @@ class Knowledge:
 
     def trace(self, actor, key):
         """Source-side provenance only. Never include it in the target projection."""
-        def show(db):
+        def show(db, _):
             row = _record(db, key)
             origin = _record(db, row.get("parent", key))
             self._source(db, actor, origin, "audit")
@@ -331,13 +353,19 @@ class Knowledge:
 
     def open(self, actor, domain, customer, key):
         scope = _scope(domain, customer)
-        return self._read(lambda db: dict(key=key, text=self._visible(db, actor, scope, key)["text"]))
+
+        def show(db, include):
+            row = self._visible(db, actor, scope, key)
+            include(row)
+            return dict(key=key, text=row["text"])
+
+        return self._read(show)
 
     def search(self, actor, domain, customer, query):
         scope = _scope(domain, customer)
         _require(_label(query))
 
-        def find(db):
+        def find(db, include):
             _check(db, actor, scope, "read")
             results = []
             for key in db.get("claims", {}):
@@ -346,6 +374,7 @@ class Knowledge:
                 except PermissionError:
                     continue
                 if query.casefold() in row["text"].casefold():
+                    include(row)
                     results.append(dict(key=key, text=row["text"]))
             return results
 
@@ -377,14 +406,15 @@ class Knowledge:
     def skills(self, actor, domain, customer):
         scope = _scope(domain, customer)
 
-        def menu(db):
+        def menu(db, include):
             _check(db, actor, scope, "list", "read")
             results = []
             for key in db.get("skills", {}):
                 try:
-                    skill, _ = self._lookup(db, actor, scope, key, "list")
+                    skill, claim = self._lookup(db, actor, scope, key, "list")
                 except PermissionError:
                     continue
+                include(claim)
                 label = "Restricted lookup" if skill["confidential"] else skill["name"]
                 results.append(dict(key=key, name=label))
             return results
@@ -394,9 +424,10 @@ class Knowledge:
     def skill(self, actor, domain, customer, key):
         scope = _scope(domain, customer)
 
-        def inspect(db):
-            skill, _ = self._lookup(db, actor, scope, key, "inspect")
+        def inspect(db, include):
+            skill, claim = self._lookup(db, actor, scope, key, "inspect")
             _require(not skill["confidential"])
+            include(claim)
             return dict(key=key, name=skill["name"], claim=skill["claim"])
 
         return self._read(inspect)
@@ -404,8 +435,9 @@ class Knowledge:
     def run_skill(self, actor, domain, customer, key):
         scope = _scope(domain, customer)
 
-        def run(db):
+        def run(db, include):
             _, claim = self._lookup(db, actor, scope, key, "run")
+            include(claim)
             return dict(key=key, text=claim["text"])
 
         return self._read(run)
