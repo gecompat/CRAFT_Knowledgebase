@@ -12,7 +12,8 @@ This repository contains an optional Python knowledge module. Run the synthetic 
 ## Technical work
 
 - Keep access to a source, permission to derive knowledge and permission to share the result separate. A missing domain or customer assignment grants no access. Never widen the application's permissions.
-- Keep claims tied to source revisions and permitted contexts. Record conflicting evidence explicitly. Recheck derived statements when a source changes, loses access or is withdrawn. Prevent disclosure through summaries, search results and exports.
+- Bind the time, permissions, source revisions and knowledge generation once per independent request. Preserve this decision through output. Check again on each follow-up, later job and restart. Keep delivery restrictions and physical integrity checks separate.
+- Keep claims tied to source revisions and permitted contexts. Record conflicting evidence explicitly. Reassess derived statements on the next request after a source changes or is withdrawn. Prevent disclosure through summaries, search results and exports.
 - Use application contracts for source identity and access decisions. Keep reusable processing in Shared. Do not require the archive module or grant implicit authority to move original files.
 
 ## Platform requirements

@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from craft_knowledge.core import Knowledge
+from craft_knowledge.selection import External
 from craft_knowledge.store import Store
 
 
@@ -47,26 +48,42 @@ class OutputValidity(unittest.TestCase):
                 self.assertEqual(visible, getattr(self.kb, name)(*READER, *args))
                 self.assertNotIn("expires", json.dumps(visible))
 
-    def test_source_expires_during_final_generation_check(self):
+    def test_external_switch_between_two_sources_never_returns_both(self):
+        x = self.kb.add(*AUTHOR, "First valve", source="x", revision="v1")
+        y = self.kb.add(*AUTHOR, "Next valve", source="y", revision="v2")
+        choices = iter([("x", "v1"), ("y", "v2")])
+
+        def capture():
+            origin = next(choices)
+            return frozenset({origin, (*AUTHOR, *origin)})
+
+        rights = External(capture)
+        client = Knowledge(self.store, guard=rights, current=rights)
+        self.assertEqual([hit["key"] for hit in client.search(*AUTHOR, "valve")], [x])
+        self.assertEqual([hit["key"] for hit in client.search(*AUTHOR, "valve")], [y])
+        with self.assertRaises(PermissionError):
+            Knowledge(self.store, guard=lambda *_: True).search(*AUTHOR, "valve")
+
+    def test_source_expires_after_admission(self):
         self.check_expiry(self.prepare(source_end=20))
 
-    def test_release_expires_during_final_generation_check(self):
+    def test_release_expires_after_admission(self):
         self.check_expiry(self.prepare(release_end=20))
 
     def check_expiry(self, calls):
-        generation = self.store.generation
         for name, args in calls.items():
             with self.subTest(operation=name):
                 self.now = 10
-                checkpoints = iter([10, 20])
+                expected = getattr(self.kb, name)(*READER, *args)
 
-                def check_generation():
-                    self.now = next(checkpoints)
-                    return generation()
+                def advance(*args):
+                    self.now = 20
+                    return True
 
-                with patch.object(self.store, "generation", check_generation):
-                    with self.assertRaises(PermissionError):
-                        getattr(self.kb, name)(*READER, *args)
+                with patch.object(self.kb, "current", advance), patch.object(
+                        self.kb, "clock", wraps=self.kb.clock) as clock:
+                    self.assertEqual(getattr(self.kb, name)(*READER, *args), expected)
+                    clock.assert_called_once_with()
                 self.assertEqual(self.now, 20)
                 if name in ("skills", "search"):
                     self.assertEqual(getattr(self.kb, name)(*READER, *args), [])
@@ -74,7 +91,7 @@ class OutputValidity(unittest.TestCase):
                     with self.assertRaises(PermissionError):
                         getattr(self.kb, name)(*READER, *args)
 
-    def test_deadline_and_rights_changes_inside_callback_discard_output(self):
+    def test_deadline_and_rights_changes_inside_callback_affect_next_read(self):
         key, = self.prepare(30, 20)["open"]
 
         def advance(deadline):
@@ -86,6 +103,7 @@ class OutputValidity(unittest.TestCase):
         for callback in (advance, revoke):
             self.now = 10
             client = Knowledge(self.store, clock=lambda: self.now, on_expiry=callback)
+            self.assertEqual(client.open(*READER, key)["text"], LESSON)
             with self.assertRaises(PermissionError):
                 client.open(*READER, key)
 
@@ -303,7 +321,7 @@ class Access(unittest.TestCase):
         self.kb.grant(*READER)
         self.denied(self.kb.run_skill, *READER, visible)
 
-    def test_unknown_decisions_and_concurrent_revocations_fail_closed(self):
+    def test_unknown_decisions_deny_and_concurrent_revocation_applies_next(self):
         released = self.release()
         for callback in (lambda *_: 1, lambda *_: None, lambda *_: 1 / 0):
             kb = Knowledge(self.store, current=callback)
@@ -314,4 +332,6 @@ class Access(unittest.TestCase):
             self.kb.grant(*READER)
             return True
 
-        self.denied(Knowledge(self.store, current=revoke).open, *READER, released)
+        client = Knowledge(self.store, current=revoke)
+        self.assertEqual(client.open(*READER, released)["text"], LESSON)
+        self.denied(client.open, *READER, released)

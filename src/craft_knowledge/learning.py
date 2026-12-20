@@ -8,6 +8,8 @@ import time
 from unicodedata import normalize
 from uuid import uuid4
 
+from .selection import Bound, InconsistentAccess, capture, learning_state
+
 
 def _text(value):
     if not isinstance(value, str) or not value.strip():
@@ -101,13 +103,32 @@ def _suspend(state, item, status):
 class Learning:
     """Trusted application API. Provide current authorization for each source revision."""
 
-    def __init__(self, store, *, clock=time.time, permitted=None, knowledge=None):
-        if knowledge is not None and knowledge.store is not store:
-            raise ValueError("A common store is required")
+    def __init__(self, store, *, clock=None, permitted=None, knowledge=None):
+        if knowledge is not None and (knowledge.store is not store or knowledge.basis is not None):
+            raise ValueError("A common store and independent learning admission are required")
         self.store = store
-        self.clock = clock
+        self.clock = clock if clock is not None else (knowledge.clock if knowledge else time.time)
         self.permitted = permitted
         self.knowledge = knowledge
+
+    @staticmethod
+    def _bind(data, now):
+        state = Bound(data, now)
+        if "core" in state:
+            state["core"] = Bound(state["core"], now)
+        return state
+
+    def _update(self, operation):
+        def execute(data):
+            now, allowed = capture(self.clock, self.knowledge, self.permitted)
+            state = self._bind(data, now)
+            state.external = allowed
+            if "core" in state:
+                state["core"].external = allowed
+            result = operation(state)
+            data.update(state)
+            return result
+        return self.store.update(execute)
 
     def configure(self, scope, *, mode="assisted", recording=False, research="strict",
                   days=None):
@@ -129,19 +150,19 @@ class Learning:
                 "blocked": {}, "seen": {}, "logs": []})
             if bucket["linked"] != (self.knowledge is not None):
                 raise PermissionError("Incompatible learning scope")
-            now = self.clock()
+            now = state.now
             # Extending retention cannot bring back an already expired item.
             _expire(bucket, now)
             bucket["policy"] = policy
             _expire(bucket, now)
 
-        self.store.update(install)
+        self._update(install)
 
     def _bucket(self, state, scope):
         bucket = state.get("learning", {}).get(scope.key)
         if bucket is None or bucket["linked"] != (self.knowledge is not None):
             raise PermissionError("No learning scope")
-        _expire(bucket, self.clock())
+        _expire(bucket, state.now)
         return bucket
 
     def _allowed(self, state, scope, origin, revision=None):
@@ -154,7 +175,9 @@ class Learning:
                 if revision is not None and row["revision"] != revision:
                     return False
                 self.knowledge._source(db, scope.actor, row, "derive")
-            return self.permitted is None or self.permitted(scope, origin) is True
+            return state.allows(self.permitted, scope, origin)
+        except InconsistentAccess:
+            raise
         except Exception:
             return False
 
@@ -163,14 +186,13 @@ class Learning:
                    for source, rev in item["origins"].items())
 
     def _checked_read(self, scope, project):
-        generation = self.store.generation()
-        state = self.store.read()
-        snapshot = self._bucket(state, scope)
-        result = project(state, snapshot)
-        current = self.store.read()
-        if snapshot != self._bucket(current, scope) or generation != self.store.generation():
-            raise PermissionError("Changed during lookup")
-        return result
+        (now, allowed), raw = self.store._at(
+            lambda: capture(self.clock, self.knowledge, self.permitted))
+        state = learning_state(raw, scope, self.knowledge is not None, now)
+        state.external = allowed
+        if "core" in state:
+            state["core"].external = allowed
+        return project(state, self._bucket(state, scope))
 
     def _item(self, state, bucket, scope, key):
         item = bucket["items"].get(key)
@@ -182,15 +204,15 @@ class Learning:
         """Stop new learning and reviews, preserving the separate recording setting."""
         def change(state):
             self._bucket(state, scope)["policy"]["enabled"] = False
-        self.store.update(change)
+        self._update(change)
 
     def purge(self):
         """Physically prune expired content in all scopes, including inactive ones."""
         def sweep(state):
-            now = self.clock()
+            now = state.now
             for bucket in state.get("learning", {}).values():
                 _expire(bucket, now)
-        self.store.update(sweep)
+        self._update(sweep)
 
     def record(self, scope, event, origin, content):
         """Record a permitted interaction independently of private learning."""
@@ -206,11 +228,11 @@ class Learning:
             if event_id in bucket["seen"] or event_id in captured:
                 return False
             captured[event_id] = True
-            bucket["logs"].append(dict(kind="recording", at=self.clock(), event=event_id,
+            bucket["logs"].append(dict(kind="recording", at=state.now, event=event_id,
                                        origin=origin, content=content))
             return True
 
-        return self.store.update(capture)
+        return self._update(capture)
 
     def observe(self, scope, event, origin, text, *, term="", kind="statement",
                 explicit=False, replaces=None):
@@ -282,10 +304,10 @@ class Learning:
                               releases=[],
                               sequence=len(bucket["seen"]),
                               retained=status == "automatic",
-                              events=[event_id], status=status, at=self.clock(), related=related)
+                              events=[event_id], status=status, at=state.now, related=related)
             return key
 
-        return self.store.update(add)
+        return self._update(add)
 
     def review(self, scope, key, decision):
         if decision not in {"accept", "reject"}:
@@ -312,15 +334,15 @@ class Learning:
                       and item["kind"] in _CLAIMS and other["kind"] in _CLAIMS):
                     _suspend(state, other, "conflict")
 
-        self.store.update(decide)
+        self._update(decide)
 
     def list(self, scope, *, term=None):
         """Private glossary and review queue. Never emit inaccessible references."""
         def project(state, bucket):
-            ordered = sorted(bucket["items"].items(), key=lambda pair: pair[1]["sequence"])
-            visible = {key: item for key, item in ordered
-                       if self._visible(state, scope, item)
-                       and (term is None or item["term"] == _canonical(term))}
+            permitted = ((key, item) for key, item in bucket["items"].items()
+                         if self._visible(state, scope, item)
+                         and (term is None or item["term"] == _canonical(term)))
+            visible = dict(sorted(permitted, key=lambda pair: pair[1]["sequence"]))
             return [dict(key=key, text=item["text"], term=item["term"], kind=item["kind"],
                          status=item["status"], origins=list(item["origins"]),
                          related=[k for k in item["related"] if k in visible])
@@ -352,14 +374,14 @@ class Learning:
             item["releases"].append(release)
             return release
 
-        return self.store.update(draft)
+        return self._update(draft)
 
     def forget(self, scope, key):
         def erase(state):
             bucket = self._bucket(state, scope)
             if key in bucket["items"]:
                 _remove(bucket, key, state.get("core"))
-        self.store.update(erase)
+        self._update(erase)
 
     def forget_origin(self, scope, origin):
         """Conservatively remove even mixed-origin observations and their recordings."""
@@ -369,7 +391,7 @@ class Learning:
                 if origin in item["origins"]:
                     _remove(bucket, key, state.get("core"))
             bucket["logs"] = [log for log in bucket["logs"] if log.get("origin") != origin]
-        self.store.update(erase)
+        self._update(erase)
 
     def simulate(self, scope, profile, outcome, *, external_allowed=False, units=0):
         """Internal diagnosis. Never disclose a denied hit or initiate network access."""
@@ -380,7 +402,7 @@ class Learning:
         def log(state):
             bucket = self._bucket(state, scope)
             mode = bucket["policy"]["research"]
-            now = self.clock()
+            now = state.now
             simulated = (external_allowed is True and
                          ((outcome == "missing" and mode != "strict") or
                           (outcome == "hit" and mode == "open")))
@@ -390,9 +412,9 @@ class Learning:
                 dict(kind="resource", at=now, profile=profile_id, units=units)])
             return "internal" if outcome == "hit" else "unavailable"
 
-        return self.store.update(log)
+        return self._update(log)
 
     def diagnostics(self, scope):
         """Restricted operator view. Never attach these results to user responses."""
-        bucket = self._bucket(self.store.read(), scope)
-        return [deepcopy(log) for log in bucket["logs"] if log["kind"] != "recording"]
+        return self._checked_read(scope, lambda _, bucket: [
+            deepcopy(log) for log in bucket["logs"] if log["kind"] != "recording"])

@@ -4,7 +4,7 @@ How do you share a useful lesson without sharing a confidential case? CRAFT Know
 
 ## Try it locally
 
-Use Python 3.10 or later in a disposable virtual environment. From this checkout run the following commands with fictional data only.
+Use Python 3.10 or later with SQLite JSON functions in a disposable virtual environment. From this checkout run the following commands with fictional data only.
 
 ```sh
 python -m pip install .
@@ -23,7 +23,7 @@ Visible lessons after withdrawal: 0
 - [Review a private suggestion](docs/LEARNING.md) and see what happens after a correction or a learning stop.
 - [Share a lesson](docs/ACCESS.md) with an explicit audience and a separate human decision.
 - [Save and recover an isolated collection](docs/RECOVERY.md) with an independent record of its latest state.
-- [CRAFT](https://github.com/gecompat/CRAFT) hosts the optional portal and MCP tools. The trusted application supplies the identity, live permissions and source revision.
+- [CRAFT](https://github.com/gecompat/CRAFT) hosts the optional portal and MCP tools. Each request binds the reader, permissions and exact source revisions at the start. Withdrawal affects the next request.
 
 The pilot accepts structured observations and uses exact terms for grouping. It does not train a model, contact outside providers or establish that a statement is anonymous. A human must check every release for identifying details. Use only synthetic records.
 

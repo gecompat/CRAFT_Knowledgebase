@@ -49,21 +49,56 @@ the application policy. Only an authorized operator may call `grant` or
 An empty grant revokes all actions there. Treat the store, its snapshots and
 source-side review data as confidential. Never send these objects to clients.
 
-For externally managed cases, pass both callbacks to every `Knowledge`
-instance. Only the literal Boolean `True` permits access.
+Each independent call fixes a time and a verified collection generation.
+SQLite resolves the exact grant and selects eligible records, matching the
+original revision and the statement. A concurrent change takes effect on
+the next call. A key, session or previous response grants no continuing access.
 
-- `guard(actor, domain, customer, source, revision)` checks the caller's live
+## External permissions
+
+For externally managed cases, supply both checks on every `Knowledge`
+instance. The trusted application must use one consistent authority snapshot.
+
+- `guard(actor, domain, customer, source, revision)` checks the caller's
   right to the original. It applies to case records, dependent notes and
   preparation and approval of a release.
 - `current(source, revision)` checks whether the revision remains valid. It
   applies even to released lessons. It must not grant access to the original.
 
-Omitting the callbacks is appropriate only where the store itself is the
-authority, as in this synthetic example. Supply stable source IDs and
-revision strings. A callback failure denies use. Local reads discard the
-result if the store generation changes during processing. The application
-must recheck live sessions, permissions and external revisions before delivery.
-Changes across independent authorities are not a single transaction.
+For multiple sources use one `External` instance for both checks and any
+[learning permission](LEARNING.md) check. Its provider returns a fresh
+`frozenset` of allowed argument tuples once per call. Obtain the entire set
+atomically. For example, the following fictional policy allows one reader to
+use a particular original and confirms a second original for released lessons.
+
+```python
+from craft_knowledge.core import Knowledge
+from craft_knowledge.selection import External
+from craft_knowledge.store import Store
+
+def decisions():
+    return frozenset({
+        ("guide", "first"),
+        ("manual", "second"),
+        ("reader", "maintenance", "north", "guide", "first"),
+    })
+
+rights = External(decisions)
+client = Knowledge(Store(), guard=rights, current=rights)
+```
+
+Simple Boolean callbacks are for a single source revision only. Only literal
+`True` permits use. Omit checks only when the local store itself is the
+authority. Providers run during admission and must be fast, read-only and
+independent of the locked store. Never supply a sequence of live checks that
+can mix decisions from different times.
+
+The CRAFT adapter uses a separate single-use binding for its SQL request.
+It marks the knowledge identity and generation before application admission,
+confirms both before selection and uses the SQL cutoff throughout. A mismatch
+rejects the request. The adapter can check a separately approved release's
+origin without granting case access. Only the trusted adapter may construct
+this binding. Delivery restrictions and physical source integrity still apply.
 
 ## Review and withdrawal
 
@@ -101,16 +136,13 @@ Changes across independent authorities are not a single transaction.
 
 The optional `expires` argument to `add` or `approve` is a UTC Unix timestamp
 in seconds. The earlier deadline of the original and the release limits access.
-Expired items are excluded at lookup. If any selected item expires during a
-read, the complete result is withheld. Call `Knowledge.purge()` to remove
+Items already expired at admission are excluded. Crossing a deadline during a
+read leaves its response intact. Call `Knowledge.purge()` to remove
 expired items and linked data from the current store.
 
-An application that performs additional checks before delivery can create a
-request-local `Knowledge` instance with `on_expiry=deadlines.append`, using
-an empty list for each request. Statement and skill reads report each selected
-source and release deadline to this trusted callback. Permanent and unmatched
-items contribute no deadlines. Check the earliest reported deadline again
-before delivery. Keep these values private and discard them with the request.
+The optional trusted `on_expiry` callback reports selected finite deadlines
+for diagnostics only. Keep these values private and discard them with the
+request. They do not trigger another permission decision before delivery.
 
 ## Skills
 

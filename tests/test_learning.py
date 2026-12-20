@@ -6,6 +6,7 @@ import unittest
 
 from craft_knowledge.core import Knowledge
 from craft_knowledge.learning import Learning, Scope
+from craft_knowledge.selection import External
 from craft_knowledge.store import Store
 
 
@@ -17,10 +18,24 @@ class LearningTests(unittest.TestCase):
         self.now = 0
         self.denied = set()
         self.store = Store()
-        self.learn = Learning(self.store, clock=lambda: self.now,
-                              permitted=lambda s, origin: origin not in self.denied)
         self.s = Scope("alex", "maintenance", "north", "support", "fact")
+        scopes = [self.s, replace(self.s, domain="finance")]
+        scopes.extend(replace(self.s, purpose=p) for p in ("manual", "assisted", "automatic"))
+        origins = set("m@1 m@2 m@3 other@2 x@1 x@2 i@1 i@2 i@3 i@4 f@1".split())
+        rights = External(lambda: frozenset((s, o) for s in scopes for o in origins - self.denied))
+        self.learn = Learning(self.store, clock=lambda: self.now, permitted=rights)
         self.learn.configure(self.s)
+
+    def test_external_switch_is_atomic_across_learning_sources(self):
+        x = self.learn.observe(self.s, "first", "m@1", "First")
+        y = self.learn.observe(self.s, "next", "m@2", "Second")
+        choices = iter(["m@1", "m@2"])
+        self.learn.permitted = External(lambda: frozenset({(self.s, next(choices))}))
+        self.assertEqual([item["key"] for item in self.learn.list(self.s)], [x])
+        self.assertEqual([item["key"] for item in self.learn.list(self.s)], [y])
+        self.learn.permitted = lambda *_: True
+        with self.assertRaises(PermissionError):
+            self.learn.list(self.s)
 
     def test_exact_grant_for_each_dimension(self):
         self.learn.observe(self.s, "e1", "m@1", "One")
@@ -293,14 +308,49 @@ class LinkedLearningTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.learn.propose(self.s, self.key, "operations", "south")
 
-    def test_access_change_during_projection_does_not_leak_a_result(self):
+    def test_access_change_during_projection_applies_on_the_next_read(self):
         def mutate(scope, origin):
             self.kb.grant(*self.source, "read")
             return True
 
         concurrent = Learning(self.store, knowledge=self.kb, permitted=mutate)
+        self.assertEqual(concurrent.list(self.s)[0]["text"], self.text)
+        self.assertEqual(concurrent.list(self.s), [])
+
+    def test_one_decision_per_source_and_one_time_per_learning_operation(self):
+        other = self.learn.observe(self.s, "evt2", self.origin, "Check the seal")
+        seen, times = [], []
+
+        def permit(scope, origin):
+            seen.append(origin)
+            return len(seen) == 1
+
+        def clock():
+            times.append(True)
+            return self.store_time
+
+        self.store_time = self.store.read()["learning"][self.s.key]["items"][other]["at"]
+        client = Learning(self.store, knowledge=self.kb, clock=clock, permitted=permit)
+        self.assertEqual(len(client.list(self.s)), 2)
+        self.assertEqual(seen, [self.origin])
+        self.assertEqual(len(times), 1)
+        self.assertEqual(client.list(self.s), [])
+        self.assertEqual(seen, [self.origin, self.origin])
+        self.assertEqual(len(times), 2)
+
+    def test_background_proposal_uses_one_admission_and_a_restart_requires_another(self):
+        calls = []
+
+        def guard(*args):
+            calls.append(True)
+            return len(calls) == 1
+
+        self.learn.review(self.s, self.key, "accept")
+        client = Learning(self.store, knowledge=Knowledge(self.store, guard=guard))
+        self.assertTrue(client.propose(self.s, self.key, "operations", "south"))
         with self.assertRaises(PermissionError):
-            concurrent.list(self.s)
+            client.propose(self.s, self.key, "operations", "south")
+        self.assertEqual(len(calls), 2)
 
     def test_denied_share_has_no_partial_effect(self):
         self.learn.review(self.s, self.key, "accept")

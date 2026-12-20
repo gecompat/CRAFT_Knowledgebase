@@ -4,11 +4,13 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
+from threading import Event
 import unittest
 
 from cryptography.exceptions import InvalidTag
 
 from craft_knowledge.store import Store
+from craft_knowledge.core import Knowledge
 
 
 class Persistence(unittest.TestCase):
@@ -59,6 +61,51 @@ class Persistence(unittest.TestCase):
             list(pool.map(increment, range(16)))
         self.assertEqual(self.db.read(), {"n": 16})
         self.assertEqual(self.db.generation(), 16)
+
+    def test_persistent_change_while_reading_and_reopening(self):
+        scope = ("reader", "maintenance", "north")
+        author = Knowledge(self.db)
+        author.grant(*scope, "read", "write")
+        key = author.add(*scope, "Valve", source="guide", revision="first")
+        selected, resume = Event(), Event()
+
+        def wait(*args):
+            selected.set()
+            return resume.wait(6)
+
+        reader = Knowledge(Store.open(self.path, self.live), guard=wait)
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(reader.open, *scope, key)
+            try:
+                self.assertTrue(selected.wait(5))
+                author.grant(*scope)
+            finally:
+                resume.set()
+            self.assertEqual(result.result(5)["text"], "Valve")
+        reopened = Knowledge(Store.open(self.path, self.live))
+        with self.assertRaises(PermissionError):
+            reopened.open(*scope, key)
+        author.grant(*scope, "read")
+        self.assertEqual(reopened.open(*scope, key)["text"], "Valve")
+
+    def test_combined_admission_rejects_reuse_mixed_generations_and_store_swaps(self):
+        scope = ("reader", "maintenance", "north")
+        actor = Knowledge(self.db)
+        actor.grant(*scope, "read", "write")
+        basis = self.db.basis()
+        key = actor.add(*scope, "Valve", source="guide", revision="first")
+        with self.assertRaises(PermissionError):
+            Knowledge(self.db, basis=basis).open(*scope, key)
+        other = Store()
+        other.update(lambda data: data.update(self.db.read()))
+        with self.assertRaises(PermissionError):
+            Knowledge(other, basis=basis).open(*scope, key)
+        client = Knowledge(self.db, basis=self.db.basis())
+        self.assertEqual(client.open(*scope, key)["text"], "Valve")
+        with self.assertRaises(PermissionError):
+            client.open(*scope, key)
+        with self.assertRaises(PermissionError):
+            client.grant(*scope)
 
     def test_retired_items_cannot_return_after_loss(self):
         self.db.update(lambda s: s.update(note="obsolete"))

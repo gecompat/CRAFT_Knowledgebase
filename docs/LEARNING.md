@@ -36,10 +36,19 @@ the separate human release decision. A target reader cannot use this draft yet.
 
 Keep both objects on the same store. Supply the actual source claim ID so learning
 can check its revision, scope, read access and derivation rights. The application
-can add a `permitted(scope, origin)` callback, which must return exactly `True`.
-Use a current rights provider and source revision guard when those are maintained
-outside the store. A standalone `Learning(store)` scope accepts only trusted
+can add a single-origin `permitted(scope, origin)` callback, which must return
+exactly `True`. For multiple origins use the same
+[`External` provider](ACCESS.md#external-permissions) for all external checks.
+Include a `(scope, origin)` tuple for each allowed learning origin in its
+immutable result. A standalone `Learning(store)` scope accepts only trusted
 application-vetted inputs and cannot issue release proposals.
+
+An observation, review, private lookup or proposal uses one time, one exact
+learning scope and one set of source decisions. Changes during projection
+apply on the next call. Every independently scheduled job obtains its own
+decision when it starts, including after a retry or restart. A later lookup
+checks the then-current revision and rights again. Review and publication
+are separate actions. Run no model or network work inside a store callback.
 
 ## Choose a learning mode
 

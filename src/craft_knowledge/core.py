@@ -1,9 +1,13 @@
 """Scope-bound knowledge, reviewed releases and declarative lookup skills."""
 
+import json
 import math
+from threading import Lock
 import time
 import unicodedata
 from uuid import uuid4
+
+from .selection import Bound, capture, select
 
 
 _ACTIONS = frozenset("read write derive share approve audit list inspect run".split())
@@ -15,7 +19,7 @@ def _require(condition):
 
 
 def _label(value):
-    return isinstance(value, str) and value.strip() == value and bool(value)
+    return isinstance(value, str) and value.strip() == value and bool(value) and "\0" not in value
 
 
 def _markers(values):
@@ -30,18 +34,8 @@ def _scope(domain, customer):
 
 def _check(db, actor, scope, *actions):
     _require(_label(actor))
-    grants = db.get("grants", {}).get(actor, {}).get(scope[0], {}).get(scope[1], ())
+    grants = db.actions(actor, scope)
     _require(all(action in grants for action in actions))
-
-
-def _allow(callback, *args):
-    if callback is None:
-        return
-    try:
-        allowed = callback(*args) is True
-    except Exception:
-        allowed = False
-    _require(allowed)
 
 
 def _compact(text):
@@ -51,7 +45,7 @@ def _compact(text):
 
 def _screen(origin, text):
     """Conservative pilot checks. Passing does not establish anonymity."""
-    _require(_label(text))
+    _require(isinstance(text, str) and text.strip() == text and bool(text))
     normalized = unicodedata.normalize("NFKC", text)
     if any(c.isnumeric() or c in "@:/\\#" or unicodedata.category(c).startswith("C")
            for c in normalized):
@@ -97,48 +91,37 @@ def _erase(db, key):
 class Knowledge:
     """Trusted application calls supply the authenticated actor and explicit context."""
 
-    def __init__(self, store, guard=None, current=None, *, clock=time.time, on_expiry=None):
+    def __init__(self, store, guard=None, current=None, *, clock=time.time, on_expiry=None,
+                 basis=None, released=None):
         self.store = store
         self.guard = guard
         self.current = current
         self.clock = clock
         self.on_expiry = on_expiry
+        self.basis = basis
+        self.released = released
+        self._entry = Lock() if basis is not None else None
 
-    def _valid(self, deadline):
+    def _valid(self, db, deadline):
         return deadline is None or (type(deadline) in (float, int)
-                                    and math.isfinite(deadline) and self.clock() < deadline)
+                                    and math.isfinite(deadline) and db.now < deadline)
 
     def _write(self, operation):
-        return self.store.update(lambda state: operation(state.setdefault("core", {})))
+        _require(self.basis is None)
+
+        def change(state):
+            now, allowed = capture(self.clock, self)
+            db = state["core"] = Bound(state.get("core", {}), now)
+            db.external = allowed
+            return operation(db)
+        return self.store.update(change)
 
     def _read(self, operation):
-        # A guard may consult another store. Discard output if local policy or
-        # content changed, even if a revoked permission was subsequently restored.
-        generation = self.store.generation()
-        db = self.store.read().get("core", {})
-        deadlines = []
-
-        def include(row):
-            # Only selected results count. A source referenced directly counts once.
-            if "parent" in row:
-                origin = _record(db, row["parent"])
-                if origin.get("expires") is not None:
-                    deadlines.append(origin["expires"])
-            if row.get("expires") is not None:
-                deadlines.append(row["expires"])
-
-        result = operation(db, include)
-        _require(generation == self.store.generation())
-        if deadlines:
-            earliest = min(deadlines)
-            if self.on_expiry is not None:
-                _require(self._valid(earliest))
-                for deadline in deadlines:
-                    self.on_expiry(deadline)
-                _require(generation == self.store.generation())
-            # Time can cross the boundary even when the store has not changed.
-            _require(self._valid(earliest))
-        return result
+        _require(self.basis is None)
+        (now, allowed), raw = self.store._at(lambda: capture(self.clock, self))
+        db = Bound(json.loads(raw).get("core", {}), now)
+        db.external = allowed
+        return operation(db)
 
     def grant(self, actor, domain, customer, *actions):
         """Operator only. Replace the exact grant, with no inheritance."""
@@ -178,11 +161,11 @@ class Knowledge:
 
     def _source(self, db, actor, origin, *actions):
         _require(origin["kind"] == "source" and origin["status"] == "active")
-        _require(self._valid(origin.get("expires")))
+        _require(self._valid(db, origin.get("expires")))
         _require(not origin["private"] or origin["owner"] == actor)
         _check(db, actor, origin["scope"], "read", *actions)
-        _allow(self.current, origin["source"], origin["revision"])
-        _allow(self.guard, actor, *origin["scope"], origin["source"], origin["revision"])
+        _require(db.allows(self.current, origin["source"], origin["revision"]))
+        _require(db.allows(self.guard, actor, *origin["scope"], origin["source"], origin["revision"]))
 
     def _visible(self, db, actor, scope, key):
         _check(db, actor, scope, "read")
@@ -191,10 +174,11 @@ class Knowledge:
         _require(not row["private"] or row["owner"] == actor)
         origin = _record(db, row.get("parent", key))
         _require(origin["status"] == "active" and origin["revision"] == row["revision"])
-        _require(self._valid(origin.get("expires")) and self._valid(row.get("expires")))
+        _require(self._valid(db, origin.get("expires")) and self._valid(db, row.get("expires")))
         if row["kind"] == "release":
             # A separately released statement does not confer source access.
-            _allow(self.current, origin["source"], row["revision"])
+            _require(db.allows(self.current, origin["source"], row["revision"]))
+            _require(db.allows(self.released, origin["source"], row["revision"]))
         else:
             self._source(db, actor, origin)
         return row
@@ -253,7 +237,7 @@ class Knowledge:
         return row, origin
 
     def review(self, actor, key):
-        def show(db, _):
+        def show(db):
             row, origin = self._reviewable(db, actor, key)
             return dict(text=row["text"], original=origin["text"], target=list(row["scope"]),
                         revision=row["revision"])
@@ -271,7 +255,7 @@ class Knowledge:
             if db.get("pairs", {}).get(domain, {}).get(customer):
                 _require(actor != row["owner"])
             _screen(origin, row["text"])
-            _require(self._valid(expires))
+            _require(self._valid(db, expires))
             row.update(status="active", reviewer=actor, expires=expires)
             return key
 
@@ -279,7 +263,7 @@ class Knowledge:
 
     def trace(self, actor, key):
         """Source-side provenance only. Never include it in the target projection."""
-        def show(db, _):
+        def show(db):
             row = _record(db, key)
             origin = _record(db, row.get("parent", key))
             self._source(db, actor, origin, "audit")
@@ -325,9 +309,10 @@ class Knowledge:
     def forget(self, actor, key):
         """Erase a record and its dependent releases, drafts and skills."""
         from .learning import _forget_claims
+        _require(self.basis is None)
 
         def erase(state):
-            db = state.get("core", {})
+            db = state["core"] = Bound(state.get("core", {}), self.clock())
             row = _record(db, key)
             if row["kind"] == "release":
                 _check(db, actor, row["scope"], "approve")
@@ -341,44 +326,67 @@ class Knowledge:
     def purge(self):
         """Operator maintenance. Remove expired records, skills and linked observations."""
         from .learning import _forget_claims
+        _require(self.basis is None)
 
         def prune(state):
-            db = state.get("core", {})
+            if "core" not in state:
+                return
+            db = state["core"] = Bound(state["core"], self.clock())
             claims = db.get("claims", {})
             for key, row in list(claims.items()):
-                if key in claims and not self._valid(row.get("expires")):
+                if key in claims and not self._valid(db, row.get("expires")):
                     _forget_claims(state, _erase(db, key))
 
         self.store.update(prune)
 
-    def open(self, actor, domain, customer, key):
+    def _select(self, actor, domain, customer, action, *, key=None, query=None):
         scope = _scope(domain, customer)
+        _require(_label(actor))
+        if self._entry is not None:
+            # A request-specific binding can never start a second read.
+            _require(self._entry.acquire(blocking=False))
+        (now, allowed), raw = self.store._at(lambda: capture(self.clock, self), self.basis)
+        admitted = Bound({}, now)
+        admitted.external = allowed
+        admitted.bound = self.basis is not None
+        rows = select(raw, now, actor, scope, action, key)
+        results = []
+        deadlines = []
+        for claim, text, label, revision, kind, expiry, end, skill, name, private in rows:
+            if not admitted.allows(self.current, label, revision):
+                continue
+            if kind == "release":
+                if not admitted.allows(self.released, label, revision):
+                    continue
+            elif not admitted.allows(self.guard, actor, *scope, label, revision):
+                continue
+            if query is not None and query.casefold() not in text.casefold():
+                continue
+            if kind != "source" and expiry is not None:
+                deadlines.append(expiry)
+            if end is not None:
+                deadlines.append(end)
+            if action == "list":
+                results.append(dict(key=skill, name="Restricted lookup" if private else name))
+            elif action == "inspect":
+                results.append(dict(key=skill, name=name, claim=claim))
+            else:
+                results.append(dict(key=skill or claim, text=text))
+        if self.on_expiry is not None:
+            for deadline in deadlines:
+                self.on_expiry(deadline)
+        if key is not None:
+            _require(len(results) == 1)
+            return results[0]
+        return results
 
-        def show(db, include):
-            row = self._visible(db, actor, scope, key)
-            include(row)
-            return dict(key=key, text=row["text"])
-
-        return self._read(show)
+    def open(self, actor, domain, customer, key):
+        _require(_label(key))
+        return self._select(actor, domain, customer, "read", key=key)
 
     def search(self, actor, domain, customer, query):
-        scope = _scope(domain, customer)
         _require(_label(query))
-
-        def find(db, include):
-            _check(db, actor, scope, "read")
-            results = []
-            for key in db.get("claims", {}):
-                try:
-                    row = self._visible(db, actor, scope, key)
-                except PermissionError:
-                    continue
-                if query.casefold() in row["text"].casefold():
-                    include(row)
-                    results.append(dict(key=key, text=row["text"]))
-            return results
-
-        return self._read(find)
+        return self._select(actor, domain, customer, "read", query=query)
 
     def add_skill(self, actor, key, name, *, confidential=False):
         """Create an immutable lookup definition with a new version identifier."""
@@ -395,49 +403,13 @@ class Knowledge:
 
         return self._write(create)
 
-    def _lookup(self, db, actor, scope, key, action):
-        _check(db, actor, scope, action)
-        _require(_label(key))
-        skill = db.get("skills", {}).get(key)
-        _require(skill and skill["active"])
-        claim = self._visible(db, actor, scope, skill["claim"])
-        return skill, claim
-
     def skills(self, actor, domain, customer):
-        scope = _scope(domain, customer)
-
-        def menu(db, include):
-            _check(db, actor, scope, "list", "read")
-            results = []
-            for key in db.get("skills", {}):
-                try:
-                    skill, claim = self._lookup(db, actor, scope, key, "list")
-                except PermissionError:
-                    continue
-                include(claim)
-                label = "Restricted lookup" if skill["confidential"] else skill["name"]
-                results.append(dict(key=key, name=label))
-            return results
-
-        return self._read(menu)
+        return self._select(actor, domain, customer, "list")
 
     def skill(self, actor, domain, customer, key):
-        scope = _scope(domain, customer)
-
-        def inspect(db, include):
-            skill, claim = self._lookup(db, actor, scope, key, "inspect")
-            _require(not skill["confidential"])
-            include(claim)
-            return dict(key=key, name=skill["name"], claim=skill["claim"])
-
-        return self._read(inspect)
+        _require(_label(key))
+        return self._select(actor, domain, customer, "inspect", key=key)
 
     def run_skill(self, actor, domain, customer, key):
-        scope = _scope(domain, customer)
-
-        def run(db, include):
-            _, claim = self._lookup(db, actor, scope, key, "run")
-            include(claim)
-            return dict(key=key, text=claim["text"])
-
-        return self._read(run)
+        _require(_label(key))
+        return self._select(actor, domain, customer, "run", key=key)

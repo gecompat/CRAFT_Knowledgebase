@@ -94,12 +94,29 @@ class Store:
             raise PermissionError("The live witness does not confirm this state")
         return identity, generation, raw
 
-    def _snapshot(self):
+    def _capture(self, operation):
         with self._lock:
             if self._paths is None:
-                return self._row
+                return operation(*self._row)
             with self._transaction() as db:
-                return self._checked(db)
+                return operation(*self._checked(db))
+
+    def _snapshot(self):
+        return self._capture(lambda *row: row)
+
+    def basis(self):
+        """A trusted adapter compares both identity and generation across admission."""
+        identity, generation, raw = self._snapshot()
+        with closing(sqlite3.connect(":memory:")) as db:
+            issuer, = db.execute("SELECT json_extract(?, '$.craft_issuer')", (raw.decode(),)).fetchone()
+        return identity, generation, issuer
+
+    def _at(self, clock, expected=None):
+        def capture(identity, generation, raw):
+            if expected is not None and (identity, generation) != expected[:2]:
+                raise PermissionError("Changed during admission")
+            return clock(), raw
+        return self._capture(capture)
 
     def read(self):
         return json.loads(self._snapshot()[2])
