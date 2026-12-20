@@ -16,4 +16,6 @@ This example describes the intended behavior. To try the underlying document sea
 
 ## Help shape the module
 
-Read the [contribution and technical guidelines](AGENTS.md). A useful first contribution is a fictional example that names who may see the source, who may see the lesson and what must happen after a correction. Keep real notes and customer documents out of public discussions.
+A useful first contribution is a fictional example that names who may see the source, who may see the lesson and what must happen after a correction. Keep real notes and customer documents out of public discussions.
+
+[Contribute](CONTRIBUTING.md) · [Report a security concern](SECURITY.md) · [Apache 2.0 license](LICENSE)
