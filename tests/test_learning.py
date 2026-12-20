@@ -214,6 +214,18 @@ class LinkedLearningTests(unittest.TestCase):
         self.assertEqual(self.kb.open(*self.target, release)["text"], self.text)
         return release
 
+    def test_repeated_alternative_preserves_reviewed_release(self):
+        alt = "Inspect the housing"
+        # Use a later sorting ID so the approved item is visited first.
+        from unittest.mock import patch
+        from uuid import UUID
+        with patch("craft_knowledge.learning.uuid4", return_value=UUID(int=2**128 - 1)):
+            other = self.learn.observe(self.s, "alt", self.origin, alt, term="valve")
+        release = self.release()
+        repeated = self.learn.observe(self.s, "repeat", self.origin, alt, term="valve")
+        self.assertEqual(repeated, other)
+        self.assertEqual(self.kb.open(*self.target, release)["text"], self.text)
+
     def test_exact_revision_and_scope_even_after_reload(self):
         with self.assertRaises(PermissionError):
             self.learn.propose(self.s, self.key, "operations", "south")

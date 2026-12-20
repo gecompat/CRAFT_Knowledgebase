@@ -52,7 +52,8 @@ and process. The export uses authenticated encryption with an operator-supplied
 key. Do not retain obsolete exports or keys after the exercise.
 
 The pilot keeps at most 16 MiB of JSON state and rewrites it per transaction.
-A write invalidates previous exports, even if it only changes policy. Quiesce
+A change invalidates previous exports, even if it only changes policy. A cleanup
+that leaves the state unchanged preserves the latest export. Quiesce
 writers, export the latest generation, keep one active copy and verify external
 rights and original revisions again before reopening access. A missing witness
 or mismatched state blocks recovery. If every copy including the witness is

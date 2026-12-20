@@ -32,6 +32,24 @@ class Persistence(unittest.TestCase):
             self.assertEqual(db.generation(), 1)
             self.assertEqual(db.read(), {"note": "one"})
 
+    def test_unchanged_maintenance_preserves_the_latest_snapshot(self):
+        from craft_knowledge.core import Knowledge
+        from craft_knowledge.learning import Learning, Scope
+        for db in (Store(), self.db):
+            learning = Learning(db)
+            scope = Scope("reader", "service", "north", "training", "fact")
+            learning.configure(scope)
+            learning.stop(scope)
+            version = db.generation()
+            if db is self.db:
+                checkpoint = db.export(self.key)
+            Knowledge(db).purge()
+            learning.purge()
+            self.assertIsNone(learning.observe(scope, "event", "source", "Skipped"))
+            self.assertEqual(db.generation(), version)
+        recovered = Store.restore(self.target, self.live, checkpoint, self.key)
+        self.assertEqual(recovered.read(), self.db.read())
+
     def test_atomic_concurrent_writes(self):
         def increment(_):
             db = Store.open(self.path, self.live)

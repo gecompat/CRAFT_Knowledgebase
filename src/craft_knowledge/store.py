@@ -115,13 +115,17 @@ class Store:
                 result = operation(state)
                 if generation != self._row[1]:
                     raise RuntimeError("Nested change")
-                self._row = identity, generation + 1, _pack(state)
+                payload = _pack(state)
+                if payload != raw:
+                    self._row = identity, generation + 1, payload
                 return result
             with self._transaction() as db:
                 _, generation, raw = self._checked(db)
                 state = json.loads(raw)
                 result = operation(state)
                 payload = _pack(state)
+                if payload == raw:
+                    return result
                 db.execute("UPDATE main.state SET generation=?, payload=?", (generation+1, payload))
                 db.execute("UPDATE live.expected SET generation=?, digest=?",
                            (generation+1, sha256(payload).digest()))

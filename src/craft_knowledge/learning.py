@@ -246,13 +246,13 @@ class Learning:
                 if _canonical(previous["text"]) == claim:
                     raise ValueError("Correction requires changed content")
             bucket["seen"][event_id] = True
-            related = []
-            conflict = False
-            for key, old in items.items():
-                if old["term"] != topic or old["status"] == "superseded":
-                    continue
-                if not self._visible(state, scope, old):
-                    continue
+            matches = [(key, old) for key, old in items.items()
+                       if old["term"] == topic and old["status"] != "superseded"
+                       and self._visible(state, scope, old)]
+            # Resolve repeats before changing any other statement. Storage order
+            # is unrelated to the user's review history.
+            matches.sort(key=lambda pair: pair[1]["sequence"])
+            for key, old in matches:
                 if old["kind"] == kind and _canonical(old["text"]) == claim:
                     if replaces is not None:
                         raise ValueError("Review the existing alternative")
@@ -262,7 +262,10 @@ class Learning:
                         if old["status"] in {"accepted", "automatic"}:
                             _suspend(state, old, "pending")
                     return key
-                if topic:
+            related = []
+            conflict = False
+            if topic:
+                for key, old in matches:
                     related.append(key)
                     if kind in _CLAIMS and old["kind"] in _CLAIMS:
                         conflict = True
