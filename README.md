@@ -27,4 +27,4 @@ Visible lessons after withdrawal: 0
 
 The pilot accepts structured observations and uses exact terms for grouping. It does not train a model, contact outside providers or establish that a statement is anonymous. A human must check every release for identifying details. Use only synthetic records.
 
-[Contribute](CONTRIBUTING.md) · [Report a security concern](SECURITY.md) · [Apache 2.0 license](LICENSE)
+[Project plan](docs/PLAN.md) · [Contribute](CONTRIBUTING.md) · [Report a security concern](SECURITY.md) · [Apache 2.0 license](LICENSE)
