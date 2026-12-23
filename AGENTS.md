@@ -17,6 +17,14 @@ This repository contains an optional Python knowledge module. Run the synthetic 
 - Keep claims tied to source revisions and permitted contexts. Record conflicting evidence explicitly. Reassess derived statements on the next request after a source changes or is withdrawn. Prevent disclosure through summaries, search results and exports.
 - Use application contracts for source identity and access decisions. Keep reusable processing in Shared. Do not require the archive module or grant implicit authority to move original files.
 
+## Error reporting
+
+Apply this rule to new and changed behavior in every Knowledgebase component and delivery path, including the Python interface and results consumed by the CRAFT portal or MCP.
+
+- Use the same opaque operation reference in the outward error and the authorized diagnostic context. It grants no access. Make the safe error category, component, operation, origin, cause, failure chain and exact outward message traceable by that reference. Mark an unresolved cause as unknown. Exclude secrets, user data, protected existence hints, paths and raw exceptions from both. Use only existing authority for recording, retention, transmission and access.
+- Give callers, including portal users, a clear account of the operation, impact and safe next step. Identify confirmed partial success, pending effects and whether retry is safe. When the effect is uncertain, reconcile state before retrying. Keep outward responses for hidden and missing objects identical in all access-relevant details.
+- With synthetic data, verify the outward message and authorized trace, denied and missing cases, partial or uncertain effects, and diagnostic failure. If diagnostics fail, preserve a safe outward response and indicate any unresolved cause without exposing diagnostic details.
+
 ## Work scope and integration
 
 - Before starting or resuming, confirm the approved task, scope and expected evidence. Verify the origin URL, repository ID and visibility against GitHub. Query remote `main` directly and reconcile it with the intended base. Check the current branch, worktree and index. Isolate your work if changes are already in progress. Preserve other contributors' branches, staged changes and test resources.
