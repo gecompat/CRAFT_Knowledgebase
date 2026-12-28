@@ -2,9 +2,11 @@
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 from pathlib import Path
 import tempfile
 from threading import Event
+from time import monotonic, time
 import unittest
 
 from cryptography.exceptions import InvalidTag
@@ -106,6 +108,95 @@ class Persistence(unittest.TestCase):
             client.open(*scope, key)
         with self.assertRaises(PermissionError):
             client.grant(*scope)
+
+    def test_delivery_holds_both_databases_until_the_bounded_writer_returns(self):
+        scope = ("reader", "maintenance", "north")
+        author = Knowledge(self.db)
+        author.grant(*scope, "read", "write")
+        key = author.add(*scope, "Valve", source="guide", revision="first")
+        operator = Knowledge(Store.open(self.path, self.live))
+        prepared = Knowledge(self.db, basis=self.db.basis()).prepare_open(*scope, key)
+        writing, release, revoking = Event(), Event(), Event()
+
+        def writer(result):
+            writing.set()
+            self.assertTrue(release.wait(5))
+            return result
+
+        def revoke():
+            revoking.set()
+            operator.grant(*scope)
+
+        with ThreadPoolExecutor(2) as pool:
+            response = pool.submit(prepared.deliver, writer, clock=time, max_duration=10)
+            with ExitStack() as readers:
+                try:
+                    self.assertTrue(writing.wait(5))
+                    for path, query in ((self.path, "SELECT generation FROM state"),
+                                        (self.live, "SELECT generation FROM expected")):
+                        contender = readers.enter_context(closing(sqlite3.connect(path, timeout=0)))
+                        with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                            contender.execute("BEGIN IMMEDIATE")
+                        contender.execute("BEGIN")
+                        contender.execute(query).fetchall()
+                    withdrawal = pool.submit(revoke)
+                    self.assertTrue(revoking.wait(5))
+                    self.assertFalse(withdrawal.done())
+                finally:
+                    release.set()
+                self.assertEqual(response.result(5), {"key": key, "text": "Valve"})
+            withdrawal.result(5)
+        reopened = Knowledge(Store.open(self.path, self.live))
+        with self.assertRaises(PermissionError):
+            reopened.open(*scope, key)
+
+    def test_delivery_denies_a_new_generation_or_an_unconfirmed_witness(self):
+        scope = ("reader", "maintenance", "north")
+        author = Knowledge(self.db)
+        author.grant(*scope, "read", "write")
+        key = author.add(*scope, "Valve", source="guide", revision="first")
+        prepared = Knowledge(self.db, basis=self.db.basis()).prepare_search(*scope, "Valve")
+        Knowledge(Store.open(self.path, self.live)).grant(*scope)
+        with self.assertRaises(PermissionError):
+            prepared.deliver(self.fail, clock=time, max_duration=1)
+        author.grant(*scope, "read")
+        prepared = Knowledge(self.db, basis=self.db.basis()).prepare_open(*scope, key)
+        with closing(sqlite3.connect(self.live)) as db, db:
+            db.execute("UPDATE expected SET digest=zeroblob(32)")
+        with self.assertRaises(PermissionError):
+            prepared.deliver(self.fail, clock=time, max_duration=1)
+
+    def test_read_pin_checks_issuer_and_releases_after_a_failed_writer(self):
+        for db in (self.db, Store()):
+            db.update(lambda state: state.update(craft_issuer="issuer"))
+            before = self.path.read_bytes(), self.live.read_bytes()
+            identity, generation, _ = db.basis()
+            with self.assertRaises(PermissionError), db.pin_read((identity, generation, "other")):
+                self.fail("An unrelated issuer acquired the pin")
+            with self.assertRaises(OSError), db.pin_read(db.basis()):
+                for operation in (db.read, lambda: db.update(lambda state: state.clear())):
+                    with self.assertRaises(RuntimeError):
+                        operation()
+                raise OSError("Synthetic writer failure")
+            self.assertEqual(db.generation(), generation)
+            self.assertEqual((self.path.read_bytes(), self.live.read_bytes()), before)
+            db.update(lambda state: state.update(note="after delivery"))
+            self.assertEqual(db.read()["note"], "after delivery")
+
+    def test_delivery_does_not_wait_for_a_busy_store_or_witness(self):
+        scope = ("reader", "maintenance", "north")
+        author = Knowledge(self.db)
+        author.grant(*scope, "read", "write")
+        key = author.add(*scope, "Valve", source="guide", revision="first")
+        for path in (self.path, self.live):
+            prepared = Knowledge(self.db, basis=self.db.basis()).prepare_open(*scope, key)
+            with closing(sqlite3.connect(path, timeout=0)) as rival:
+                rival.execute("BEGIN IMMEDIATE")
+                start = monotonic()
+                with self.assertRaises(PermissionError):
+                    prepared.deliver(self.fail, clock=time, max_duration=1)
+                self.assertLess(monotonic() - start, 2)
+        self.assertEqual(author.open(*scope, key)["text"], "Valve")
 
     def test_retired_items_cannot_return_after_loss(self):
         self.db.update(lambda s: s.update(note="obsolete"))

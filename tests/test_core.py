@@ -127,6 +127,55 @@ class OutputValidity(unittest.TestCase):
         self.assertEqual(client.open(*READER, other)["text"], "Pump")
         self.assertEqual(deadlines, [21])
 
+    def test_prepared_delivery_reserves_time_until_the_earliest_selected_expiry(self):
+        for source_end, release_end in ((20, 25), (25, 20)):
+            with self.subTest(source_end=source_end, release_end=release_end):
+                self.now = 10
+                args = self.prepare(source_end, release_end)
+                generation = self.store.generation()
+                expected = self.kb.open(*READER, *args["open"])
+                prepared = Knowledge(self.store, clock=lambda: self.now, basis=self.store.basis())
+                delivery = prepared.prepare_open(*READER, *args["open"])
+                self.now = 18
+                with self.assertRaises(PermissionError):
+                    delivery.deliver(self.fail, clock=lambda: self.now, max_duration=2)
+                self.assertEqual(self.store.generation(), generation)
+
+                self.now = 10
+                prepared = Knowledge(self.store, clock=lambda: self.now, basis=self.store.basis())
+                delivery = prepared.prepare_open(*READER, *args["open"])
+                self.now = 17
+                self.assertEqual(delivery.deliver(lambda result: result, clock=lambda: self.now, max_duration=2),
+                                 expected)
+                with self.assertRaises(PermissionError):
+                    delivery.deliver(self.fail, clock=lambda: self.now, max_duration=1)
+
+    def test_prepared_search_tracks_only_eligible_matching_results(self):
+        hidden = ("hidden", *ORIGIN)
+        self.kb.grant(*hidden, "read", "write")
+        self.kb.add(*hidden, "Hidden valve", source="hidden", revision="v1", expires=11)
+        self.kb.add(*AUTHOR, "Pump", source="pump", revision="v1", expires=12)
+        key = self.kb.add(*AUTHOR, "Valve", source="valve", revision="v1")
+        delivery = Knowledge(self.store, clock=lambda: self.now, basis=self.store.basis()
+                             ).prepare_search(*AUTHOR, "valve")
+        self.now = 15
+        self.assertEqual(delivery.deliver(lambda result: result, clock=lambda: self.now, max_duration=2),
+                         [{"key": key, "text": "Valve"}])
+        with self.assertRaises(PermissionError):
+            self.kb.prepare_search(*AUTHOR, "valve")
+
+    def test_prepared_read_keeps_its_admitted_basis_after_the_expiry_hook(self):
+        key, = self.prepare(20)["open"]
+
+        def rebind(_deadline):
+            self.kb.grant(*READER)
+            client.basis = self.store.basis()
+
+        client = Knowledge(self.store, clock=lambda: self.now, basis=self.store.basis(), on_expiry=rebind)
+        delivery = client.prepare_open(*READER, key)
+        with self.assertRaises(PermissionError):
+            delivery.deliver(self.fail, clock=lambda: self.now, max_duration=1)
+
 
 class Access(unittest.TestCase):
     def setUp(self):
