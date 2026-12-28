@@ -49,7 +49,7 @@ the application policy. Only an authorized operator may call `grant` or
 An empty grant revokes all actions there. Treat the store, its snapshots and
 source-side review data as confidential. Never send these objects to clients.
 
-Each independent call fixes a time and a verified collection generation.
+Each ordinary read fixes a time and a verified collection generation.
 SQLite resolves the exact grant and selects eligible records, matching the
 original revision and the statement. A concurrent change takes effect on
 the next call. A key, session or previous response grants no continuing access.
@@ -100,6 +100,32 @@ rejects the request. The adapter can check a separately approved release's
 origin without granting case access. Only the trusted adapter may construct
 this binding. Delivery restrictions and physical source integrity still apply.
 
+### Bounded delivery
+
+For applications that need to hold the knowledge decision through output,
+capture `store.basis()` before application admission. Construct the
+request-specific `Knowledge` with that basis, the admission cutoff and the
+usual source checks. Use `prepare_search` or `prepare_open` with the same
+arguments as `search` or `open`.
+
+Under the application's final authority and source protections, call
+`prepared.deliver(write, clock=live_clock, max_duration=seconds)`. Use a
+live clock in the same time domain as admission. The handoff compares the
+store identity, generation and issuer against the witnessed snapshot and
+requires the entire declared duration to fit before the earliest finite
+deadline among the selected claims and their sources. The callback receives
+the usual search list or lookup dictionary. It must complete its synchronous
+handoff within the supplied positive duration. A prepared result allows one
+delivery attempt. Retry by admitting a fresh request.
+
+The trusted application takes its authority and catalog locks before the
+knowledge store and witness. The callback must avoid reopening these stores,
+waiting for a writer or deferring output until after it returns. Keep source
+integrity checks and protection against file replacement in the application.
+If the store or witness is busy, delivery fails before calling the writer.
+Trusted adapters with their own selection and deadline checks can use
+`with store.pin_read(expected_basis):` to hold just the witnessed revision.
+
 ## Review and withdrawal
 
 - `add` requires read and write access. Only the owner sees a private record.
@@ -140,9 +166,11 @@ Items already expired at admission are excluded. Crossing a deadline during a
 read leaves its response intact. Call `Knowledge.purge()` to remove
 expired items and linked data from the current store.
 
-The optional trusted `on_expiry` callback reports selected finite deadlines
-for diagnostics only. Keep these values private and discard them with the
-request. They do not trigger another permission decision before delivery.
+The optional trusted `on_expiry` callback reports selected finite deadlines.
+Keep these values private and discard them with the request. For a check
+before delivery, use the bounded delivery methods above. Ordinary reads
+preserve their admission snapshot, including when a deadline passes during
+the read.
 
 ## Skills
 

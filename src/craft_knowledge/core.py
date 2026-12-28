@@ -7,7 +7,7 @@ import time
 import unicodedata
 from uuid import uuid4
 
-from .selection import Bound, capture, select
+from .selection import Bound, capture, instant, select
 
 
 _ACTIONS = frozenset("read write derive share approve audit list inspect run".split())
@@ -86,6 +86,27 @@ def _erase(db, key):
     db["skills"] = {k: v for k, v in db.get("skills", {}).items()
                     if v["claim"] not in removed}
     return removed
+
+
+class _PreparedRead:
+    """Keep admission metadata with the existing result until a single handoff."""
+
+    def __init__(self, store, basis, cutoff, deadline, result):
+        self._store = store
+        self._basis = basis
+        self._cutoff = cutoff
+        self._deadline = deadline
+        self._result = result
+        self._entry = Lock()
+
+    def deliver(self, write, *, clock, max_duration):
+        """Call a bounded synchronous writer under the checked store/witness pin."""
+        _require(callable(write) and callable(clock) and instant(max_duration) > 0)
+        _require(self._entry.acquire(blocking=False))
+        with self._store.pin_read(self._basis):
+            now = instant(clock())
+            _require(now >= self._cutoff and (self._deadline is None or now + max_duration < self._deadline))
+            return write(self._result)
 
 
 class Knowledge:
@@ -339,16 +360,18 @@ class Knowledge:
 
         self.store.update(prune)
 
-    def _select(self, actor, domain, customer, action, *, key=None, query=None):
+    def _select(self, actor, domain, customer, action, *, key=None, query=None, prepare=False):
         scope = _scope(domain, customer)
         _require(_label(actor))
+        store, basis = self.store, self.basis
+        _require(not prepare or basis is not None)
         if self._entry is not None:
             # A request-specific binding can never start a second read.
             _require(self._entry.acquire(blocking=False))
-        (now, allowed), raw = self.store._at(lambda: capture(self.clock, self), self.basis)
+        (now, allowed), raw = store._at(lambda: capture(self.clock, self), basis)
         admitted = Bound({}, now)
         admitted.external = allowed
-        admitted.bound = self.basis is not None
+        admitted.bound = basis is not None
         rows = select(raw, now, actor, scope, action, key)
         results = []
         deadlines = []
@@ -377,8 +400,10 @@ class Knowledge:
                 self.on_expiry(deadline)
         if key is not None:
             _require(len(results) == 1)
-            return results[0]
-        return results
+        result = results[0] if key is not None else results
+        if prepare:
+            return _PreparedRead(store, basis, now, min(deadlines, default=None), result)
+        return result
 
     def open(self, actor, domain, customer, key):
         _require(_label(key))
@@ -387,6 +412,16 @@ class Knowledge:
     def search(self, actor, domain, customer, query):
         _require(_label(query))
         return self._select(actor, domain, customer, "read", query=query)
+
+    def prepare_open(self, actor, domain, customer, key):
+        """Admit one lookup for a later trusted delivery of the same result."""
+        _require(_label(key))
+        return self._select(actor, domain, customer, "read", key=key, prepare=True)
+
+    def prepare_search(self, actor, domain, customer, query):
+        """Admit one search for a later trusted delivery of the same result."""
+        _require(_label(query))
+        return self._select(actor, domain, customer, "read", query=query, prepare=True)
 
     def add_skill(self, actor, key, name, *, confidential=False):
         """Create an immutable lookup definition with a new version identifier."""

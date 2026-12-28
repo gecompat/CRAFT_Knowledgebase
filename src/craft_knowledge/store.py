@@ -1,6 +1,6 @@
 """Small trusted-operator store. Never expose raw snapshots to end users."""
 
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from hashlib import sha256
 import json
 import os
@@ -31,6 +31,7 @@ class Store:
 
     def __init__(self):
         self._lock = RLock()
+        self._delivery_active = False
         self._paths = None
         self._row = (uuid4().hex, 0, b"{}")
 
@@ -73,18 +74,23 @@ class Store:
         return instance
 
     @contextmanager
-    def _transaction(self):
+    def _transaction(self, *, timeout=5.0, read_only=False):
         path, witness = self._paths
         with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True,
-                                     isolation_level=None)) as db:
+                                     isolation_level=None, timeout=timeout)) as db:
             db.execute("ATTACH DATABASE ? AS live", (witness.as_uri() + "?mode=rw",))
             for name in ("main", "live"):
                 if db.execute(f"PRAGMA {name}.journal_mode").fetchone()[0] != "delete":
                     raise ValueError("Rollback journals required for atomic writes")
                 db.execute(f"PRAGMA {name}.synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
-            yield db
-            db.commit()
+            if read_only:
+                db.execute("PRAGMA query_only=ON")
+                yield db
+                db.rollback()
+            else:
+                yield db
+                db.commit()
 
     @staticmethod
     def _checked(db):
@@ -94,22 +100,58 @@ class Store:
             raise PermissionError("The live witness does not confirm this state")
         return identity, generation, raw
 
-    def _capture(self, operation):
-        with self._lock:
+    @contextmanager
+    def _pinned_row(self, *, delivery=False):
+        with ExitStack() as stack:
+            if not self._lock.acquire(blocking=not delivery):
+                raise PermissionError("Delivery unavailable")
+            stack.callback(self._lock.release)
+            if self._delivery_active:
+                raise RuntimeError("The delivery callback cannot re-enter the store")
             if self._paths is None:
-                return operation(*self._row)
-            with self._transaction() as db:
-                return operation(*self._checked(db))
+                yield self._row
+            else:
+                try:
+                    db = stack.enter_context(self._transaction(timeout=0, read_only=True) if delivery
+                                             else self._transaction())
+                except sqlite3.OperationalError as exc:
+                    if not delivery:
+                        raise
+                    raise PermissionError("Delivery unavailable") from exc
+                yield self._checked(db)
+
+    def _capture(self, operation):
+        with self._pinned_row() as row:
+            return operation(*row)
 
     def _snapshot(self):
         return self._capture(lambda *row: row)
 
-    def basis(self):
-        """A trusted adapter compares both identity and generation across admission."""
-        identity, generation, raw = self._snapshot()
+    @staticmethod
+    def _basis(row):
+        identity, generation, raw = row
         with closing(sqlite3.connect(":memory:")) as db:
             issuer, = db.execute("SELECT json_extract(?, '$.craft_issuer')", (raw.decode(),)).fetchone()
         return identity, generation, issuer
+
+    def basis(self):
+        """A trusted adapter compares identity, generation and issuer across admission."""
+        return self._basis(self._snapshot())
+
+    @contextmanager
+    def pin_read(self, expected):
+        """Hold exactly one checked basis throughout a trusted, synchronous delivery."""
+        if (type(expected) is not tuple or len(expected) != 3 or type(expected[0]) is not str
+                or type(expected[1]) is not int or (expected[2] is not None and type(expected[2]) is not str)):
+            raise PermissionError("Changed during admission")
+        with self._pinned_row(delivery=True) as row:
+            if self._basis(row) != expected:
+                raise PermissionError("Changed during admission")
+            self._delivery_active = True
+            try:
+                yield
+            finally:
+                self._delivery_active = False
 
     def _at(self, clock, expected=None):
         def capture(identity, generation, raw):
@@ -126,6 +168,8 @@ class Store:
 
     def update(self, operation):
         with self._lock:
+            if self._delivery_active:
+                raise RuntimeError("The delivery callback cannot re-enter the store")
             if self._paths is None:
                 identity, generation, raw = self._row
                 state = json.loads(raw)
