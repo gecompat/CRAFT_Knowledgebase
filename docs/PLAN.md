@@ -13,3 +13,13 @@ The local Python pilot supports private observations and suggestions, human revi
 | Document how a deployment would protect the store, witness and exports. | A reviewed storage and recovery design identifies the operator's responsibilities and the evidence required before use with protected data. The current [recovery guide](RECOVERY.md#operating-limits) describes the pilot's storage limits. |
 
 These items are proposals. Future integration, deployment and use with real records require separate approval and evidence.
+
+## Semantic knowledge and controlled learning
+
+Plan for entities and relationships that retain source revision, time validity, uncertainty and access rules. Entity resolution should distinguish synonyms, competing identities and uncertain matches. A shared term or relationship must not disclose a protected entity through search, stored context or an exported result. Graph-based retrieval and schema or storage choices need separate evidence and approval.
+
+Plan to describe structured data in terms a person can use. Tables, columns, relationships, measures, queries and documented procedures need provenance, permitted uses and the meaning of their results. The CRAFT platform owns source access and action authorization. The semantic description grants no database access or authority to run a procedure.
+
+In early work, establish scoped source access, separate derivation and release grants, revocation and dependable evidence. Then assess private suggestions and reviewed sharing. Adaptive ranking and automatic changes to skills, tools or workflows need a later, separately assessed stage with quality checks, budget limits and rollback. A change to a source, conflicting evidence or a deadline may qualify for a CRAFT notification only within the configured observation scope. Its result remains subject to access checks when delivered and reopened.
+
+Working context from another client can refer to permitted project knowledge through CRAFT. Keep temporary working context, project memory and accepted knowledge distinct. Across independently operated installations, share or search only explicitly permitted material under each installation's identity, trust and access policy. This is separate from sharing compute resources inside one installation.
